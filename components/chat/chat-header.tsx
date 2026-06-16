@@ -6,6 +6,7 @@ import { memo } from "react";
 import { Button } from "@/components/ui/button";
 import { useSidebar } from "@/components/ui/sidebar";
 import { VercelIcon } from "./icons";
+import { KnowledgeBaseSelector } from "./knowledge-base-selector";
 import { VisibilitySelector, type VisibilityType } from "./visibility-selector";
 
 function PureChatHeader({
@@ -42,6 +43,8 @@ function PureChatHeader({
       >
         <VercelIcon size={14} />
       </Link>
+
+      {!isReadonly && <KnowledgeBaseSelector />}
 
       {!isReadonly && (
         <VisibilitySelector

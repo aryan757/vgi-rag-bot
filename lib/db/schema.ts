@@ -37,6 +37,8 @@ export const chat = pgTable("Chat", {
   visibility: varchar("visibility", { enum: ["public", "private"] })
     .notNull()
     .default("private"),
+  // Knowledge base this chat is locked to (null = no KB / general chat).
+  kbId: uuid("kb_id"),
 });
 
 export type Chat = InferSelectModel<typeof chat>;
@@ -155,10 +157,23 @@ export const userProfiles = pgTable("user_profiles", {
 
 export type UserProfile = InferSelectModel<typeof userProfiles>;
 
-// Every document a user has uploaded.
+// A named knowledge base owned by a user. Each KB is an isolated Pinecone
+// namespace (`userId::kbId`) and holds its own documents.
+export const knowledgeBases = pgTable("knowledge_bases", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  userId: text("user_id").notNull(), // FK → userProfiles.id
+  name: text("name").notNull(),
+  docCount: integer("doc_count").notNull().default(0),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export type KnowledgeBase = InferSelectModel<typeof knowledgeBases>;
+
+// Every document a user has uploaded, scoped to a knowledge base.
 export const documents = pgTable("documents", {
   id: uuid("id").defaultRandom().primaryKey(),
   userId: text("user_id").notNull(), // FK → userProfiles.id
+  kbId: uuid("kb_id").notNull(), // FK → knowledgeBases.id
   filename: text("filename").notNull(),
   fileType: text("file_type").notNull(),
   fileSizeBytes: integer("file_size_bytes").default(0),
@@ -179,3 +194,39 @@ export const dailyUsage = pgTable("daily_usage", {
 });
 
 export type DailyUsage = InferSelectModel<typeof dailyUsage>;
+
+// ---------------------------------------------------------------------------
+// MCQ quizzes — generated from a knowledge base, taken by the user
+// ---------------------------------------------------------------------------
+
+// One generated quiz (a test the user can take). Score is filled in on submit.
+export const quizzes = pgTable("quizzes", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  userId: text("user_id").notNull(),
+  kbId: uuid("kb_id").notNull(),
+  kbName: text("kb_name").notNull(), // denormalized for easy display in history
+  title: text("title").notNull(),
+  difficulty: text("difficulty").notNull().default("medium"), // 'low' | 'medium' | 'high'
+  context: text("context"), // optional user-supplied focus/purpose
+  numQuestions: integer("num_questions").notNull(),
+  score: integer("score"), // null until submitted; number correct
+  status: text("status").notNull().default("ready"), // 'ready' | 'completed'
+  createdAt: timestamp("created_at").defaultNow(),
+  completedAt: timestamp("completed_at"),
+});
+
+export type Quiz = InferSelectModel<typeof quizzes>;
+
+// One MCQ question belonging to a quiz. Options are stored as JSON string[].
+export const quizQuestions = pgTable("quiz_questions", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  quizId: uuid("quiz_id").notNull(), // FK → quizzes.id
+  position: integer("position").notNull(), // 0-based order within the quiz
+  question: text("question").notNull(),
+  options: json("options").notNull(), // string[] (4 options)
+  correctIndex: integer("correct_index").notNull(),
+  explanation: text("explanation"),
+  userAnswerIndex: integer("user_answer_index"), // null until answered
+});
+
+export type QuizQuestion = InferSelectModel<typeof quizQuestions>;

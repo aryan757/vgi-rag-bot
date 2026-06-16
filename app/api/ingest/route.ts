@@ -1,9 +1,10 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import { auth } from "@/app/(auth)/auth";
 import { db } from "@/lib/db";
-import { documents } from "@/lib/db/schema";
+import { documents, knowledgeBases } from "@/lib/db/schema";
 import { embedAndUpsert } from "@/lib/ingestion/embedder";
+import { kbNamespace } from "@/lib/kb/namespace";
 import { processDocument } from "@/lib/ingestion/processor";
 import { checkDocQuota, incrementDocCount } from "@/lib/saas/quota";
 
@@ -17,29 +18,48 @@ export async function POST(req: NextRequest) {
   }
   const userId = session.user.id;
 
-  // 2. Quota check
-  const quota = await checkDocQuota(userId);
+  // 2. Parse the upload (file + target knowledge base)
+  const form = await req.formData();
+  const file = form.get("file") as File | null;
+  const kbId = (form.get("kbId") as string | null)?.trim() || "";
+  if (!file) {
+    return NextResponse.json({ error: "No file provided" }, { status: 400 });
+  }
+  if (!kbId) {
+    return NextResponse.json(
+      { error: "No knowledge base selected" },
+      { status: 400 }
+    );
+  }
+
+  // 3. Verify the KB belongs to this user
+  const kb = await db.query.knowledgeBases.findFirst({
+    where: and(eq(knowledgeBases.id, kbId), eq(knowledgeBases.userId, userId)),
+  });
+  if (!kb) {
+    return NextResponse.json(
+      { error: "Knowledge base not found" },
+      { status: 404 }
+    );
+  }
+
+  // 4. Per-KB document quota check
+  const quota = await checkDocQuota(userId, kbId);
   if (!quota.allowed) {
     return NextResponse.json(
       {
-        error: `You've reached the ${quota.limit} document limit. Upgrade to Pro for unlimited documents.`,
+        error: `You've reached the ${quota.limit} document limit for this knowledge base. Upgrade to Pro for unlimited documents.`,
       },
       { status: 402 }
     );
   }
 
-  // 3. Parse file
-  const form = await req.formData();
-  const file = form.get("file") as File | null;
-  if (!file) {
-    return NextResponse.json({ error: "No file provided" }, { status: 400 });
-  }
-
-  // 4. Insert document row as 'processing'
+  // 5. Insert document row as 'processing'
   const [docRow] = await db
     .insert(documents)
     .values({
       userId,
+      kbId,
       filename: file.name,
       fileType: file.type,
       fileSizeBytes: file.size,
@@ -47,20 +67,22 @@ export async function POST(req: NextRequest) {
     })
     .returning();
 
+  const namespace = kbNamespace(userId, kbId);
+
   try {
-    // 5. Process and embed
+    // 6. Process and embed into the KB's namespace
     const buffer = Buffer.from(await file.arrayBuffer());
     const chunks = await processDocument(buffer, file.name, file.type, userId);
-    const count = await embedAndUpsert(chunks, userId);
+    const count = await embedAndUpsert(chunks, namespace);
 
-    // 6. Update document row as 'ready'
+    // 7. Update document row as 'ready'
     await db
       .update(documents)
       .set({ status: "ready", chunkCount: count })
       .where(eq(documents.id, docRow.id));
 
-    // 7. Increment user doc count
-    await incrementDocCount(userId);
+    // 8. Increment doc counters (per-KB + account-wide)
+    await incrementDocCount(userId, kbId);
 
     return NextResponse.json({ success: true, chunks: count, docId: docRow.id });
   } catch (err) {

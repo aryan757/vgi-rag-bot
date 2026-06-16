@@ -41,6 +41,7 @@ import { ChatbotError } from "@/lib/errors";
 import { checkIpRateLimit } from "@/lib/ratelimit";
 import type { ChatMessage } from "@/lib/types";
 import { convertToUIMessages, generateUUID } from "@/lib/utils";
+import { kbNamespace } from "@/lib/kb/namespace";
 import { hybridRetrieve } from "@/lib/rag/retriever";
 import { rewriteQuery } from "@/lib/rag/queryRewriter";
 import {
@@ -110,8 +111,14 @@ export async function POST(request: Request) {
   }
 
   try {
-    const { id, message, messages, selectedChatModel, selectedVisibilityType } =
-      requestBody;
+    const {
+      id,
+      message,
+      messages,
+      selectedChatModel,
+      selectedVisibilityType,
+      selectedKnowledgeBaseId,
+    } = requestBody;
 
     const [, session] = await Promise.all([
       checkBotId().catch(() => null),
@@ -168,9 +175,14 @@ export async function POST(request: Request) {
         userId: session.user.id,
         title: "New chat",
         visibility: selectedVisibilityType,
+        kbId: selectedKnowledgeBaseId ?? null,
       });
       titlePromise = generateTitleFromUserMessage({ message });
     }
+
+    // The KB this chat is locked to: an existing chat's stored KB wins;
+    // a brand-new chat uses the one selected in the request.
+    const activeKbId = chat?.kbId ?? selectedKnowledgeBaseId ?? null;
 
     let uiMessages: ChatMessage[];
 
@@ -232,8 +244,9 @@ export async function POST(request: Request) {
 
     const modelMessages = await convertToModelMessages(uiMessages);
 
-    // --- RAG: retrieve from this user's private knowledge base ---------------
-    // namespace = userId guarantees one user can never read another's documents.
+    // --- RAG: retrieve from the knowledge base this chat is locked to --------
+    // namespace = userId::kbId isolates both across users AND across a user's
+    // own knowledge bases. With no KB selected, retrieval is skipped.
     const userMessages = uiMessages.filter((m) => m.role === "user");
     const currentQuestion = messageText(
       userMessages.at(-1) ?? { parts: [] }
@@ -242,11 +255,16 @@ export async function POST(request: Request) {
       role: m.role,
       content: messageText(m),
     }));
-    const searchQuery = currentQuestion
-      ? await rewriteQuery(history, currentQuestion)
-      : "";
+    const searchQuery =
+      currentQuestion && activeKbId
+        ? await rewriteQuery(history, currentQuestion)
+        : "";
     const ragChunks = searchQuery
-      ? await hybridRetrieve(searchQuery, userId, 10).catch(() => [])
+      ? await hybridRetrieve(
+          searchQuery,
+          kbNamespace(userId, activeKbId as string),
+          10
+        ).catch(() => [])
       : [];
     const ragSystemPrompt = buildRagSystemPrompt(ragChunks);
     // -------------------------------------------------------------------------

@@ -1,7 +1,9 @@
 "use client";
 
 import {
+  BarChart3Icon,
   LibraryIcon,
+  ListChecksIcon,
   MessageSquareIcon,
   PanelLeftIcon,
   PenSquareIcon,
@@ -126,10 +128,40 @@ export function AppSidebar({ user }: { user: User | undefined }) {
                         setOpenMobile(false);
                         router.push("/dashboard");
                       }}
-                      tooltip="Knowledge Base — upload your documents"
+                      tooltip="Knowledge Bases — create and upload documents"
                     >
                       <LibraryIcon className="size-4" />
-                      <span className="font-medium">Knowledge Base</span>
+                      <span className="font-medium">Knowledge Bases</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                )}
+                {user && (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      className="h-8 rounded-lg text-[13px] text-sidebar-foreground/70 transition-colors duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+                      onClick={() => {
+                        setOpenMobile(false);
+                        router.push("/mcq");
+                      }}
+                      tooltip="MCQ Generator — test your knowledge"
+                    >
+                      <ListChecksIcon className="size-4" />
+                      <span className="font-medium">MCQ Generator</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                )}
+                {user && (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      className="h-8 rounded-lg text-[13px] text-sidebar-foreground/70 transition-colors duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+                      onClick={() => {
+                        setOpenMobile(false);
+                        router.push("/insights");
+                      }}
+                      tooltip="Insights — your quiz progress"
+                    >
+                      <BarChart3Icon className="size-4" />
+                      <span className="font-medium">Insights</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 )}

@@ -4,6 +4,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { auth } from "@/app/(auth)/auth";
 import { db } from "@/lib/db";
 import { documents } from "@/lib/db/schema";
+import { kbNamespace } from "@/lib/kb/namespace";
 import { invalidateCache } from "@/lib/rag/bm25Search";
 import { decrementDocCount } from "@/lib/saas/quota";
 
@@ -27,19 +28,20 @@ export async function DELETE(
     return NextResponse.json({ error: "Document not found" }, { status: 404 });
   }
 
-  // Delete from Pinecone (filter by source filename in metadata).
+  // Delete this document's vectors from the KB's namespace.
+  const namespace = kbNamespace(userId, doc.kbId);
   const pinecone = new Pinecone({ apiKey: process.env.PINECONE_API_KEY ?? "" });
-  const index = pinecone.Index(process.env.PINECONE_INDEX ?? "rag-index");
-  await index.namespace(userId).deleteMany({
+  const index = pinecone.Index(process.env.PINECONE_INDEX ?? "vgi");
+  await index.namespace(namespace).deleteMany({
     filter: { source: { $eq: doc.filename } },
   });
 
   // Delete from database.
   await db.delete(documents).where(eq(documents.id, id));
 
-  // Update user doc count and drop the stale BM25 cache.
-  await decrementDocCount(userId);
-  invalidateCache(userId);
+  // Update doc counts and drop the stale BM25 cache for this namespace.
+  await decrementDocCount(userId, doc.kbId);
+  invalidateCache(namespace);
 
   return NextResponse.json({ success: true });
 }

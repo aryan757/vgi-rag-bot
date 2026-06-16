@@ -1,12 +1,13 @@
-// One-off admin ingest: loads a file into a specific user's knowledge base,
+// One-off admin ingest: loads a file into a specific knowledge base,
 // replicating /api/ingest (DB row + Pinecone upsert + doc count) without auth.
 // Talks to Postgres directly to avoid the `server-only` guard in @/lib/db.
-// Usage: node --env-file=.env.local --import tsx scripts/admin-ingest.ts <userId> <filePath> [email]
+// Usage: node --env-file=.env.local --import tsx scripts/admin-ingest.ts <userId> <kbId> <filePath> [email]
 import * as fs from "node:fs";
 import * as path from "node:path";
 import postgres from "postgres";
 import { embedAndUpsert } from "../lib/ingestion/embedder";
 import { processDocument } from "../lib/ingestion/processor";
+import { kbNamespace } from "../lib/kb/namespace";
 
 const MIME: Record<string, string> = {
   ".pdf": "application/pdf",
@@ -20,9 +21,9 @@ const MIME: Record<string, string> = {
 };
 
 async function main() {
-  const [userId, filePath, email] = process.argv.slice(2);
-  if (!(userId && filePath)) {
-    console.error("Usage: admin-ingest <userId> <filePath> [email]");
+  const [userId, kbId, filePath, email] = process.argv.slice(2);
+  if (!(userId && kbId && filePath)) {
+    console.error("Usage: admin-ingest <userId> <kbId> <filePath> [email]");
     process.exit(1);
   }
 
@@ -38,17 +39,18 @@ async function main() {
   const mime = MIME[path.extname(filePath).toLowerCase()] || "";
 
   const [row] = await sql`
-    insert into documents (user_id, filename, file_type, file_size_bytes, status)
-    values (${userId}, ${filename}, ${mime}, ${buffer.length}, 'processing')
+    insert into documents (user_id, kb_id, filename, file_type, file_size_bytes, status)
+    values (${userId}, ${kbId}, ${filename}, ${mime}, ${buffer.length}, 'processing')
     returning id`;
 
   const chunks = await processDocument(buffer, filename, mime, userId);
-  const count = await embedAndUpsert(chunks, userId);
+  const count = await embedAndUpsert(chunks, kbNamespace(userId, kbId));
 
   await sql`update documents set status='ready', chunk_count=${count} where id=${row.id}`;
+  await sql`update knowledge_bases set doc_count = doc_count + 1 where id=${kbId}`;
   await sql`update user_profiles set doc_count = doc_count + 1, updated_at = now() where id=${userId}`;
 
-  console.log(`✓ Ingested "${filename}" → ${count} chunks for user ${userId}`);
+  console.log(`✓ Ingested "${filename}" → ${count} chunks into KB ${kbId}`);
   await sql.end();
   process.exit(0);
 }

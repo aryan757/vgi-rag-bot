@@ -138,6 +138,17 @@ export function ActiveChatProvider({ children }: { children: ReactNode }) {
             })
           );
 
+        // The KB to query is read from a cookie set by the chat header's
+        // knowledge-base selector. Existing chats stay locked to their stored
+        // KB server-side regardless of this value.
+        const kbMatch =
+          typeof document !== "undefined"
+            ? document.cookie.match(/(?:^|;\s*)selected-kb-id=([^;]+)/)
+            : null;
+        const selectedKnowledgeBaseId = kbMatch
+          ? decodeURIComponent(kbMatch[1])
+          : null;
+
         return {
           body: {
             id: request.id,
@@ -146,6 +157,7 @@ export function ActiveChatProvider({ children }: { children: ReactNode }) {
               : { message: lastMessage }),
             selectedChatModel: currentModelIdRef.current,
             selectedVisibilityType: visibility,
+            selectedKnowledgeBaseId,
             ...request.body,
           },
         };

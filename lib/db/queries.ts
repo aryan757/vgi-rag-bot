@@ -79,11 +79,13 @@ export async function saveChat({
   userId,
   title,
   visibility,
+  kbId,
 }: {
   id: string;
   userId: string;
   title: string;
   visibility: VisibilityType;
+  kbId?: string | null;
 }) {
   try {
     return await db.insert(chat).values({
@@ -92,6 +94,7 @@ export async function saveChat({
       userId,
       title,
       visibility,
+      kbId: kbId ?? null,
     });
   } catch (_error) {
     throw new ChatbotError("bad_request:database", "Failed to save chat");

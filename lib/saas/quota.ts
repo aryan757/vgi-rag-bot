@@ -1,8 +1,16 @@
-import { and, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { dailyUsage, type UserProfile, userProfiles } from "@/lib/db/schema";
+import {
+  dailyUsage,
+  knowledgeBases,
+  type UserProfile,
+  userProfiles,
+} from "@/lib/db/schema";
 
+// On the Free plan: at most FREE_KB_LIMIT knowledge bases, each holding at most
+// FREE_DOC_LIMIT documents, and FREE_DAILY_QUESTION_LIMIT questions per day.
 const FREE_DOC_LIMIT = Number.parseInt(process.env.FREE_DOC_LIMIT || "5", 10);
+const FREE_KB_LIMIT = Number.parseInt(process.env.FREE_KB_LIMIT || "2", 10);
 const FREE_DAILY_QUESTION_LIMIT = Number.parseInt(
   process.env.FREE_DAILY_QUESTION_LIMIT || "50",
   10
@@ -44,16 +52,32 @@ export async function getUserPlan(userId: string): Promise<"free" | "pro"> {
   return profile.plan === "pro" ? "pro" : "free";
 }
 
-export async function checkDocQuota(userId: string) {
+// How many knowledge bases the user may still create.
+export async function checkKbQuota(userId: string) {
   const profile = await getUserProfile(userId);
+  const [{ value: current }] = await db
+    .select({ value: count() })
+    .from(knowledgeBases)
+    .where(eq(knowledgeBases.userId, userId));
+
   if (profile.plan === "pro") {
-    return { allowed: true, current: profile.docCount, limit: null };
+    return { allowed: true, current, limit: null };
   }
-  return {
-    allowed: profile.docCount < FREE_DOC_LIMIT,
-    current: profile.docCount,
-    limit: FREE_DOC_LIMIT,
-  };
+  return { allowed: current < FREE_KB_LIMIT, current, limit: FREE_KB_LIMIT };
+}
+
+// Per-knowledge-base document quota (Free = FREE_DOC_LIMIT docs per KB).
+export async function checkDocQuota(userId: string, kbId: string) {
+  const profile = await getUserProfile(userId);
+  const kb = await db.query.knowledgeBases.findFirst({
+    where: and(eq(knowledgeBases.id, kbId), eq(knowledgeBases.userId, userId)),
+  });
+  const current = kb?.docCount ?? 0;
+
+  if (profile.plan === "pro") {
+    return { allowed: true, current, limit: null };
+  }
+  return { allowed: current < FREE_DOC_LIMIT, current, limit: FREE_DOC_LIMIT };
 }
 
 export async function checkQuestionQuota(userId: string) {
@@ -93,35 +117,61 @@ export async function incrementQuestionCount(userId: string) {
   }
 }
 
-export async function incrementDocCount(userId: string) {
+// Maintain both the per-KB counter (used for quota) and the account-wide
+// counter on userProfiles (used for the overall usage display).
+export async function incrementDocCount(userId: string, kbId: string) {
   const profile = await getUserProfile(userId);
   await db
     .update(userProfiles)
     .set({ docCount: profile.docCount + 1, updatedAt: new Date() })
     .where(eq(userProfiles.id, userId));
+
+  const kb = await db.query.knowledgeBases.findFirst({
+    where: eq(knowledgeBases.id, kbId),
+  });
+  await db
+    .update(knowledgeBases)
+    .set({ docCount: (kb?.docCount ?? 0) + 1 })
+    .where(eq(knowledgeBases.id, kbId));
 }
 
-export async function decrementDocCount(userId: string) {
+export async function decrementDocCount(userId: string, kbId: string) {
   const profile = await getUserProfile(userId);
-  const newCount = Math.max(0, profile.docCount - 1);
   await db
     .update(userProfiles)
-    .set({ docCount: newCount, updatedAt: new Date() })
+    .set({ docCount: Math.max(0, profile.docCount - 1), updatedAt: new Date() })
     .where(eq(userProfiles.id, userId));
+
+  const kb = await db.query.knowledgeBases.findFirst({
+    where: eq(knowledgeBases.id, kbId),
+  });
+  await db
+    .update(knowledgeBases)
+    .set({ docCount: Math.max(0, (kb?.docCount ?? 0) - 1) })
+    .where(eq(knowledgeBases.id, kbId));
 }
 
 export async function getUsageStats(userId: string) {
   const profile = await getUserProfile(userId);
   const today = todayUTC();
-  const usage = await db.query.dailyUsage.findFirst({
-    where: and(eq(dailyUsage.userId, userId), eq(dailyUsage.date, today)),
-  });
+  const [usage, [{ value: kbCount }]] = await Promise.all([
+    db.query.dailyUsage.findFirst({
+      where: and(eq(dailyUsage.userId, userId), eq(dailyUsage.date, today)),
+    }),
+    db
+      .select({ value: count() })
+      .from(knowledgeBases)
+      .where(eq(knowledgeBases.userId, userId)),
+  ]);
 
+  const isPro = profile.plan === "pro";
   return {
     plan: profile.plan as "free" | "pro",
     docCount: profile.docCount,
-    docLimit: profile.plan === "pro" ? null : FREE_DOC_LIMIT,
+    docLimitPerKb: isPro ? null : FREE_DOC_LIMIT,
+    kbCount,
+    kbLimit: isPro ? null : FREE_KB_LIMIT,
     questionsToday: usage?.questionCount || 0,
-    questionLimit: profile.plan === "pro" ? null : FREE_DAILY_QUESTION_LIMIT,
+    questionLimit: isPro ? null : FREE_DAILY_QUESTION_LIMIT,
   };
 }

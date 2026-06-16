@@ -15,6 +15,13 @@
       "when": 1781539313678,
       "tag": "0001_stiff_swordsman",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1781610412135,
+      "tag": "0002_exotic_diamondback",
+      "breakpoints": true
     }
   ]
 }
