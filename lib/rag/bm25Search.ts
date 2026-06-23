@@ -1,4 +1,4 @@
-import { Pinecone } from "@pinecone-database/pinecone";
+import { scrollNamespace } from "@/lib/qdrant/store";
 
 // Simple in-memory BM25 implementation.
 // k1 and b are standard BM25 tuning parameters.
@@ -12,7 +12,7 @@ interface CachedChunk {
   tokens: string[];
 }
 
-// In-memory cache per namespace — pre-fetched from Pinecone.
+// In-memory cache per namespace — pre-fetched from Qdrant.
 const chunkCache: Map<string, CachedChunk[]> = new Map();
 
 function tokenize(text: string): string[] {
@@ -73,37 +73,22 @@ export async function bm25Search(
   namespace: string,
   topK = 20
 ): Promise<BM25Result[]> {
-  // Load chunks from Pinecone into cache if not already cached.
+  // Load chunks from Qdrant into cache if not already cached. We scroll the
+  // namespace (up to 1000 points) and score BM25 over them in memory. For
+  // larger corpora, move BM25 to Postgres full-text instead.
   if (!chunkCache.has(namespace)) {
-    const pinecone = new Pinecone({ apiKey: process.env.PINECONE_API_KEY ?? "" });
-    const index = pinecone.Index(process.env.PINECONE_INDEX ?? "rag-index");
+    const points = await scrollNamespace(namespace, 1000);
 
-    // Pinecone has no cheap "list all" endpoint, so fetch a representative
-    // sample by querying with a zero vector. For larger corpora, store chunks
-    // in Postgres and run BM25 there instead.
-    const stats = await index.describeIndexStats();
-    const nsStats = stats.namespaces?.[namespace];
-    const totalVectors = nsStats?.recordCount || 0;
-
-    if (totalVectors === 0) {
+    if (points.length === 0) {
       chunkCache.set(namespace, []);
       return [];
     }
 
-    const zeroVector = new Array(
-      Number.parseInt(process.env.EMBEDDING_DIMENSIONS || "3072", 10)
-    ).fill(0);
-    const response = await index.namespace(namespace).query({
-      vector: zeroVector,
-      topK: Math.min(totalVectors, 1000),
-      includeMetadata: true,
-    });
-
-    const chunks: CachedChunk[] = (response.matches || []).map((m) => ({
-      id: m.id,
-      text: (m.metadata?.text as string) || "",
-      metadata: m.metadata || {},
-      tokens: tokenize((m.metadata?.text as string) || ""),
+    const chunks: CachedChunk[] = points.map((p) => ({
+      id: String(p.id),
+      text: (p.payload?.text as string) || "",
+      metadata: p.payload || {},
+      tokens: tokenize((p.payload?.text as string) || ""),
     }));
 
     chunkCache.set(namespace, chunks);

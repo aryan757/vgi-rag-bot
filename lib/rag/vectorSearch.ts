@@ -1,7 +1,6 @@
-import { Pinecone } from "@pinecone-database/pinecone";
 import OpenAI from "openai";
+import { searchPoints } from "@/lib/qdrant/store";
 
-const pinecone = new Pinecone({ apiKey: process.env.PINECONE_API_KEY ?? "" });
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
 export interface SearchResult {
@@ -22,32 +21,30 @@ export async function vectorSearch(
   namespace: string,
   topK = 20
 ): Promise<SearchResult[]> {
-  // Embed the query
+  // Embed the query.
   const embeddingResponse = await openai.embeddings.create({
     model: process.env.EMBEDDING_MODEL || "text-embedding-3-large",
     input: query,
-    dimensions: Number.parseInt(process.env.EMBEDDING_DIMENSIONS || "3072", 10),
+    dimensions: Number.parseInt(process.env.EMBEDDING_DIMENSIONS || "1024", 10),
   });
   const queryVector = embeddingResponse.data[0].embedding;
 
-  // Query Pinecone (uses HNSW internally)
-  const index = pinecone.Index(process.env.PINECONE_INDEX ?? "rag-index");
-  const results = await index.namespace(namespace).query({
-    vector: queryVector,
-    topK,
-    includeMetadata: true,
-  });
+  // Vector (HNSW) search in Qdrant, scoped to this namespace.
+  const hits = await searchPoints(namespace, queryVector, topK);
 
-  return (results.matches || []).map((match) => ({
-    id: match.id,
-    text: (match.metadata?.text as string) || "",
-    score: match.score || 0,
-    metadata: {
-      source: (match.metadata?.source as string) || "",
-      page: (match.metadata?.page as number) || 0,
-      section: (match.metadata?.section as string) || "",
-      type: (match.metadata?.type as string) || "text",
-      namespace: (match.metadata?.namespace as string) || namespace,
-    },
-  }));
+  return hits.map((hit) => {
+    const meta = hit.payload;
+    return {
+      id: String(hit.id),
+      text: (meta.text as string) || "",
+      score: hit.score,
+      metadata: {
+        source: (meta.source as string) || "",
+        page: (meta.page as number) || 0,
+        section: (meta.section as string) || "",
+        type: (meta.type as string) || "text",
+        namespace: (meta.namespace as string) || namespace,
+      },
+    };
+  });
 }

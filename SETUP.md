@@ -2,11 +2,13 @@
 
 A multi-tenant RAG chatbot SaaS built on the Vercel AI Chatbot template
 (Next.js 16 / AI SDK 6), using **OpenAI GPT-4o** for answers, **OpenAI
-`text-embedding-3-large`** (1024-dim, to match the `vgi` index) for embeddings,
-**Pinecone** for vector search, **Neon Postgres** for data, and **Stripe** for billing.
+`text-embedding-3-large`** (1024-dim, to match the Qdrant collection) for embeddings,
+**Qdrant** (running locally via Docker) for vector search, **Postgres** (also local
+via Docker) for relational data, and **Stripe** for billing.
 
-Each signed-up user gets an isolated knowledge base: every Pinecone query is
-scoped to `namespace = userId`, so one user can never read another's documents.
+Each user can create multiple named knowledge bases. Every Qdrant query is scoped
+to `namespace = userId::kbId` (a payload filter), so one user can never read
+another's documents — and a user's own knowledge bases stay isolated from each other.
 
 ---
 
@@ -18,38 +20,47 @@ Open `.env.local` and replace every `<...>` placeholder. You need:
 |---|---|
 | `AUTH_SECRET` | https://generate-secret.vercel.app/32 |
 | `OPENAI_API_KEY` | https://platform.openai.com/api-keys |
-| `PINECONE_API_KEY` | https://app.pinecone.io |
-| `PINECONE_ENVIRONMENT` | the region shown on your index (e.g. `us-east-1`) |
-| `POSTGRES_URL` | Neon connection string + `?sslmode=require` |
+| `QDRANT_URL` | `http://localhost:6333` for local Docker (default) |
+| `QDRANT_COLLECTION` | collection name (default `rag`) |
+| `POSTGRES_URL` | `postgresql://raguser:ragpass@localhost:5433/ragsaas` for local Docker (default) |
 | `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` | Stripe → Developers → API keys |
 | `STRIPE_PRO_PRICE_ID` | Stripe → Products → Pro Plan → Price ID (`price_...`) |
-| `STRIPE_WEBHOOK_SECRET` | printed by `stripe listen` (step 4) |
+| `STRIPE_WEBHOOK_SECRET` | printed by `stripe listen` (step 5) |
 | `NEXT_PUBLIC_COMPANY_NAME` | your product name |
-| `EMBEDDING_MODEL` / `EMBEDDING_DIMENSIONS` | `text-embedding-3-large` / `1024` — must equal the index dimension |
+| `EMBEDDING_MODEL` / `EMBEDDING_DIMENSIONS` | `text-embedding-3-large` / `1024` — must equal the collection's vector size |
 
-> **Pinecone index for this project:** name `vgi`, dimensions **1024**, metric
-> `cosine` (region `us-east-1`, aws). `EMBEDDING_DIMENSIONS` must equal the
-> index's dimension — a mismatch breaks every upsert. If you create a new index
-> at a different size, update `EMBEDDING_DIMENSIONS` to match.
+> **Qdrant** runs locally in Docker; embeddings persist to `./qdrant_storage`.
+> The app auto-creates the collection (1024-dim, cosine) and a `namespace`
+> payload index on first use — no manual setup. `EMBEDDING_DIMENSIONS` must match
+> the collection's vector size (1024); changing it requires a fresh collection.
 
 ## 2. Replace the logo
 
 A placeholder lives at `public/logo/company-logo.png`. Drop your real logo there
 (same path/filename, roughly 480×136 or any wide aspect).
 
-## 3. Run database migrations
+## 3. Start the local infrastructure (Docker)
+
+```bash
+docker compose up -d
+# Qdrant   on :6333  → data in ./qdrant_storage
+# Postgres on :5433  → data in ./postgres_storage
+```
+
+## 4. Run database migrations
 
 ```bash
 pnpm db:migrate
 ```
 
-This creates the SaaS tables (`user_profiles`, `documents`, `daily_usage`)
-alongside the template's existing tables.
+This creates all tables in the local Postgres DB (`User`, `Chat`, `Message_v2`,
+… plus `user_profiles`, `knowledge_bases`, `documents`, `daily_usage`, `quizzes`,
+`quiz_questions`).
 
-## 4. Run locally
+## 5. Run locally
 
 ```bash
-# Terminal 1 — app
+# Terminal 1 — app (Qdrant must be running: docker compose up -d)
 pnpm dev
 
 # Terminal 2 — Stripe webhooks (install once: brew install stripe/stripe-cli/stripe)
@@ -59,29 +70,21 @@ stripe listen --forward-to localhost:3000/api/stripe/webhook
 
 Test flow:
 1. Visit http://localhost:3000 → register an account.
-2. Go to `/dashboard` → upload a PDF → see "X chunks" once processed.
-3. Chat at `/` → ask about the PDF → answer cites source + page.
-4. Upload past 5 docs or ask past 50 questions → blocked with an upgrade prompt.
-5. `/pricing` → Upgrade to Pro → test card `4242 4242 4242 4242` → returns to
-   dashboard as **Pro** (webhook flips the plan).
+2. `/dashboard` → create a knowledge base → upload a PDF → see "X chunks".
+3. Chat at `/` → pick the KB in the header → ask about the PDF → cited answer.
+4. `/mcq` → generate a quiz from the KB → take it → see your score.
+5. `/insights` → review scores and progress.
+6. `/pricing` → Upgrade to Pro → test card `4242 4242 4242 4242` → returns as **Pro**.
 
-## 5. Bulk ingest (optional, CLI)
-
-Two CLI ingest paths exist (both run via `node --env-file=.env.local`):
+## 6. Bulk ingest (optional, CLI)
 
 ```bash
-# A) Bulk: ingest every file in ./docs/ into one namespace (no DB rows)
-pnpm ingest --namespace=<a-user-id>
-
-# B) Single file into a specific user's account, with the documents row +
-#    doc_count update (mirrors /api/ingest, no auth needed):
-node --env-file=.env.local --import tsx scripts/admin-ingest.ts <userId> <filePath> [email]
+# Single file into a specific knowledge base, with the documents row + doc_count
+# update (mirrors /api/ingest, no auth needed). Qdrant must be running.
+node --env-file=.env.local --import tsx scripts/admin-ingest.ts <userId> <kbId> <filePath> [email]
 ```
 
-Use **A** for seeding a namespace quickly; use **B** when you want the file to
-appear in that user's dashboard (it writes the `documents` row and bumps the count).
-
-## 6. Deploy to Vercel
+## 7. Deploy to Vercel
 
 Deployed via the Vercel CLI (`npx vercel`). One time:
 
@@ -109,6 +112,13 @@ After the first deploy:
 > Status: code builds green and runs locally; production deploy is pending the
 > interactive `vercel login`.
 
+> ⚠️ **Qdrant and Postgres are local-only.** `QDRANT_URL=http://localhost:6333` and
+> `POSTGRES_URL=...localhost:5433...` work for local dev, but a Vercel deployment
+> can't reach your laptop. For production, point them at network-reachable services:
+> **Qdrant Cloud** (set `QDRANT_URL` + `QDRANT_API_KEY`) and a managed Postgres like
+> **Neon** (the previous Neon URL is kept commented in `.env.local`). The code is
+> unchanged — only the URLs/keys differ.
+
 ---
 
 ## What changed vs. the base template
@@ -125,8 +135,8 @@ After the first deploy:
 
 ## Notes / things to harden later
 
-- BM25 keyword search loads up to 1000 vectors per namespace into memory via a
-  zero-vector query. Fine for modest corpora; move to Postgres full-text for scale.
+- BM25 keyword search scrolls up to 1000 points per namespace from Qdrant into
+  memory. Fine for modest corpora; move to Postgres full-text for scale.
 - The landing page at `/` is the chat UI (template default). Add a marketing
   page there if you want a separate public landing.
 - Switch Stripe to live keys only when you're ready to charge real customers.

@@ -1,12 +1,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Pinecone } from "@pinecone-database/pinecone";
 import * as dotenv from "dotenv";
 
 dotenv.config({ path: ".env.local" });
 
 import { embedAndUpsert } from "../lib/ingestion/embedder";
 import { processDocument } from "../lib/ingestion/processor";
+import { deleteNamespace } from "../lib/qdrant/store";
 import { hybridRetrieve } from "../lib/rag/retriever";
 
 const NS = "__smoketest__";
@@ -53,9 +53,6 @@ async function main() {
   const upserted = await embedAndUpsert(chunks, NS);
   console.log("vectors upserted:", upserted);
 
-  // Pinecone serverless is eventually consistent — give it a moment.
-  await new Promise((r) => setTimeout(r, 6000));
-
   console.log(`question: ${question}`);
   const results = await hybridRetrieve(question, NS, 3);
   console.log("retrieved:");
@@ -66,9 +63,8 @@ async function main() {
   }
 
   // Cleanup
-  const pc = new Pinecone({ apiKey: process.env.PINECONE_API_KEY ?? "" });
   try {
-    await pc.Index(process.env.PINECONE_INDEX ?? "").namespace(NS).deleteAll();
+    await deleteNamespace(NS);
     console.log(`cleaned up namespace "${NS}"`);
   } catch (e) {
     console.log("cleanup skipped:", (e as Error).message);

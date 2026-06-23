@@ -1,5 +1,5 @@
 // One-off admin ingest: loads a file into a specific knowledge base,
-// replicating /api/ingest (DB row + Pinecone upsert + doc count) without auth.
+// replicating /api/ingest (DB row + Qdrant upsert + doc count) without auth.
 // Talks to Postgres directly to avoid the `server-only` guard in @/lib/db.
 // Usage: node --env-file=.env.local --import tsx scripts/admin-ingest.ts <userId> <kbId> <filePath> [email]
 import * as fs from "node:fs";

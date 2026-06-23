@@ -36,11 +36,13 @@ import {
   updateChatTitleById,
   updateMessage,
 } from "@/lib/db/queries";
-import type { DBMessage } from "@/lib/db/schema";
+import { type DBMessage, knowledgeBases } from "@/lib/db/schema";
 import { ChatbotError } from "@/lib/errors";
 import { checkIpRateLimit } from "@/lib/ratelimit";
 import type { ChatMessage } from "@/lib/types";
 import { convertToUIMessages, generateUUID } from "@/lib/utils";
+import { desc, eq } from "drizzle-orm";
+import { db } from "@/lib/db";
 import { kbNamespace } from "@/lib/kb/namespace";
 import { hybridRetrieve } from "@/lib/rag/retriever";
 import { rewriteQuery } from "@/lib/rag/queryRewriter";
@@ -161,6 +163,24 @@ export async function POST(request: Request) {
     const isToolApprovalFlow = Boolean(messages);
 
     const chat = await getChatById({ id });
+
+    // Resolve which knowledge base this chat queries:
+    //   1. an existing chat's locked KB always wins;
+    //   2. otherwise the KB selected in the request (header picker cookie);
+    //   3. otherwise fall back to the user's most recent KB — so a user who has
+    //      uploaded documents never gets an empty-KB answer just because no KB
+    //      was explicitly picked.
+    let activeKbId = chat?.kbId ?? selectedKnowledgeBaseId ?? null;
+    if (!activeKbId) {
+      const [recentKb] = await db
+        .select({ id: knowledgeBases.id })
+        .from(knowledgeBases)
+        .where(eq(knowledgeBases.userId, session.user.id))
+        .orderBy(desc(knowledgeBases.createdAt))
+        .limit(1);
+      activeKbId = recentKb?.id ?? null;
+    }
+
     let messagesFromDb: DBMessage[] = [];
     let titlePromise: Promise<string> | null = null;
 
@@ -175,14 +195,10 @@ export async function POST(request: Request) {
         userId: session.user.id,
         title: "New chat",
         visibility: selectedVisibilityType,
-        kbId: selectedKnowledgeBaseId ?? null,
+        kbId: activeKbId,
       });
       titlePromise = generateTitleFromUserMessage({ message });
     }
-
-    // The KB this chat is locked to: an existing chat's stored KB wins;
-    // a brand-new chat uses the one selected in the request.
-    const activeKbId = chat?.kbId ?? selectedKnowledgeBaseId ?? null;
 
     let uiMessages: ChatMessage[];
 

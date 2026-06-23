@@ -1,10 +1,10 @@
-import { Pinecone } from "@pinecone-database/pinecone";
 import { and, eq } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import { auth } from "@/app/(auth)/auth";
 import { db } from "@/lib/db";
 import { documents } from "@/lib/db/schema";
 import { kbNamespace } from "@/lib/kb/namespace";
+import { deleteBySource } from "@/lib/qdrant/store";
 import { invalidateCache } from "@/lib/rag/bm25Search";
 import { decrementDocCount } from "@/lib/saas/quota";
 
@@ -30,11 +30,7 @@ export async function DELETE(
 
   // Delete this document's vectors from the KB's namespace.
   const namespace = kbNamespace(userId, doc.kbId);
-  const pinecone = new Pinecone({ apiKey: process.env.PINECONE_API_KEY ?? "" });
-  const index = pinecone.Index(process.env.PINECONE_INDEX ?? "vgi");
-  await index.namespace(namespace).deleteMany({
-    filter: { source: { $eq: doc.filename } },
-  });
+  await deleteBySource(namespace, doc.filename);
 
   // Delete from database.
   await db.delete(documents).where(eq(documents.id, id));

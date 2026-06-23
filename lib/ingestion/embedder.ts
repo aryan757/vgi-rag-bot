@@ -1,15 +1,15 @@
-import { Pinecone } from "@pinecone-database/pinecone";
+import { randomUUID } from "node:crypto";
 import OpenAI from "openai";
+import { type QdrantPoint, upsertPoints } from "@/lib/qdrant/store";
 import { invalidateCache } from "@/lib/rag/bm25Search";
 import type { Chunk } from "./processor";
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-const pinecone = new Pinecone({ apiKey: process.env.PINECONE_API_KEY ?? "" });
 
 const BATCH_SIZE = 100;
 const EMBEDDING_MODEL = process.env.EMBEDDING_MODEL || "text-embedding-3-large";
 const EMBEDDING_DIMENSIONS = Number.parseInt(
-  process.env.EMBEDDING_DIMENSIONS || "3072",
+  process.env.EMBEDDING_DIMENSIONS || "1024",
   10
 );
 
@@ -21,35 +21,33 @@ export async function embedAndUpsert(
     return 0;
   }
 
-  const index = pinecone.Index(process.env.PINECONE_INDEX ?? "rag-index");
-
   let total = 0;
 
-  // Process in batches to stay within rate limits
+  // Process in batches to stay within embedding rate limits.
   for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
     const batch = chunks.slice(i, i + BATCH_SIZE);
     const texts = batch.map((c) => c.text);
 
-    // Generate embeddings for the batch
     const embeddingResponse = await openai.embeddings.create({
       model: EMBEDDING_MODEL,
       input: texts,
       dimensions: EMBEDDING_DIMENSIONS,
     });
 
-    // Build Pinecone vectors
-    const vectors = embeddingResponse.data.map((e, idx) => ({
-      id: `${batch[idx].metadata.source}-${batch[idx].metadata.page}-${i + idx}`,
-      values: e.embedding,
-      metadata: {
+    // Build Qdrant points. The `namespace` payload field scopes every read to
+    // this knowledge base (multi-tenant isolation).
+    const points: QdrantPoint[] = embeddingResponse.data.map((e, idx) => ({
+      id: randomUUID(),
+      vector: e.embedding,
+      payload: {
         text: batch[idx].text,
         ...batch[idx].metadata,
+        namespace,
       },
     }));
 
-    // Upsert to the correct namespace (Pinecone v7 takes { records }).
-    await index.namespace(namespace).upsert({ records: vectors });
-    total += vectors.length;
+    await upsertPoints(points);
+    total += points.length;
 
     // biome-ignore lint/suspicious/noConsole: server-side ingestion progress log
     console.log(

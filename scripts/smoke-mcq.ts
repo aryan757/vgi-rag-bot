@@ -4,12 +4,12 @@
 // Run: node --env-file=.env.local --import tsx scripts/smoke-mcq.ts <userId> <filePath>
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Pinecone } from "@pinecone-database/pinecone";
 import postgres from "postgres";
 import { embedAndUpsert } from "../lib/ingestion/embedder";
 import { processDocument } from "../lib/ingestion/processor";
 import { kbNamespace } from "../lib/kb/namespace";
 import { generateMcqs } from "../lib/mcq/generator";
+import { deleteNamespace } from "../lib/qdrant/store";
 
 const MIME: Record<string, string> = {
   ".pdf": "application/pdf",
@@ -61,12 +61,7 @@ async function main() {
   }
 
   // 4. Cleanup.
-  const pc = new Pinecone({ apiKey: process.env.PINECONE_API_KEY ?? "" });
-  await pc
-    .Index(process.env.PINECONE_INDEX ?? "vgi")
-    .namespace(namespace)
-    .deleteAll()
-    .catch(() => {});
+  await deleteNamespace(namespace).catch(() => {});
   await sql`delete from knowledge_bases where id=${kbId}`;
   console.log("✓ cleaned up temp KB + vectors");
 

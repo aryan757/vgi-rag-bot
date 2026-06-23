@@ -1,0 +1,37 @@
+# Local infrastructure for the app:
+#   - Qdrant  : vector database (embeddings)      → ./qdrant_storage
+#   - Postgres: relational data (users, chat,     → ./postgres_storage
+#               KBs, billing, quotas, quizzes)
+# All data is persisted to local folders (bind mounts).
+#
+#   docker compose up -d      # start both
+#   docker compose down       # stop (data kept in ./qdrant_storage + ./postgres_storage)
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: rag-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - ./qdrant_storage:/qdrant/storage
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16
+    container_name: rag-postgres
+    environment:
+      POSTGRES_USER: raguser
+      POSTGRES_PASSWORD: ragpass
+      POSTGRES_DB: ragsaas
+    ports:
+      # Host 5433 → container 5432 (5432 is often taken by a local Postgres).
+      - "5433:5432"
+    volumes:
+      - ./postgres_storage:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U raguser -d ragsaas"]
+      interval: 5s
+      timeout: 5s
+      retries: 10

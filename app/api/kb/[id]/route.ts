@@ -1,10 +1,10 @@
-import { Pinecone } from "@pinecone-database/pinecone";
 import { and, eq } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import { auth } from "@/app/(auth)/auth";
 import { db } from "@/lib/db";
 import { documents, knowledgeBases, userProfiles } from "@/lib/db/schema";
 import { kbNamespace } from "@/lib/kb/namespace";
+import { deleteNamespace } from "@/lib/qdrant/store";
 import { invalidateCache } from "@/lib/rag/bm25Search";
 import { getUserProfile } from "@/lib/saas/quota";
 
@@ -30,14 +30,10 @@ export async function DELETE(
     );
   }
 
-  // Clear the whole Pinecone namespace for this KB.
+  // Clear all of this KB's vectors from Qdrant (its namespace).
   const namespace = kbNamespace(userId, kbId);
   try {
-    const pinecone = new Pinecone({
-      apiKey: process.env.PINECONE_API_KEY ?? "",
-    });
-    const index = pinecone.Index(process.env.PINECONE_INDEX ?? "vgi");
-    await index.namespace(namespace).deleteAll();
+    await deleteNamespace(namespace);
   } catch {
     // Namespace may already be empty — non-fatal.
   }

@@ -157,7 +157,7 @@ export const userProfiles = pgTable("user_profiles", {
 
 export type UserProfile = InferSelectModel<typeof userProfiles>;
 
-// A named knowledge base owned by a user. Each KB is an isolated Pinecone
+// A named knowledge base owned by a user. Each KB is an isolated Qdrant
 // namespace (`userId::kbId`) and holds its own documents.
 export const knowledgeBases = pgTable("knowledge_bases", {
   id: uuid("id").defaultRandom().primaryKey(),

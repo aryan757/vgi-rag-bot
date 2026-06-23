@@ -71,7 +71,7 @@ async function main() {
 
   // biome-ignore lint/suspicious/noConsole: CLI script
   console.log(
-    `\n✅ Done! Total chunks in Pinecone [${namespace}]: ${totalChunks}`
+    `\n✅ Done! Total chunks in Qdrant [${namespace}]: ${totalChunks}`
   );
 }
 
